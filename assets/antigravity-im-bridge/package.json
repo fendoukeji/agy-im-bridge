@@ -1,0 +1,20 @@
+{
+  "name": "antigravity-im-agent-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "将飞书机器人与微信 iLink 私聊接入本机 Antigravity 原生会话的桥接服务与个人助手管理工具",
+  "type": "module",
+  "bin": {
+    "agy-im": "bin/agy-im.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.77.0",
+    "qrcode": "1.5.4"
+  }
+}
