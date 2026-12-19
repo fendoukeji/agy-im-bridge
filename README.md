@@ -26,6 +26,8 @@ flowchart LR
   - **第 3 层**：专业口径放 `.agents/rules/*.md`（`trigger: model_decision`）、任务派发放 `.agents/skills/`、记忆与项目表放磁盘 Markdown，随改随生效、零静态陈旧快照。
 - **双模型大小任务分流 + 动态新建项目**：日常问答默认走轻量高速模型（如 `gemini-4-hydrogen-high`），大任务通过 `agy-im task new` 异步派给已有 Antigravity 项目或直接新建目录并注册 `~/.gemini/config/projects/<uuid>.json`（无需重启 Antigravity），默认走强模型（如 `gemini-4-neon-high`），完成后自动回传原手机消息。
 - **终端沙箱零审批弹窗**：运行态数据与附件全部落在工作区受控目录 `.runtime/`（`0700` 且忽略 Git），沙箱内 `read_file` 直读附件；跨目录创建项目和调用本地端口通过工作区 SQLite `pending_ops` 队列委托给沙箱外 Sidecar 执行。
+- **定时推送实时回显进入口会话**：外部 `launchd`/`cron` 任务调用 `agy-im send` 主动发往飞书/微信时，自动通过 Sidecar 实时同步到对应入口会话时间线（支持对话进行中自动暂缓、超长原文落盘 `.runtime/pushes/`、绝不回发刷屏，`--no-sync` 可关闭），在手机或桌面追问定时简报无缝衔接上下文。
+- **真 Chrome 独立持久化检索（可选增强）**：支持搭配 `chrome-devtools-mcp` 挂载独立真 Chrome Profile（`~/.gemini/chrome-agent-profile`），保留常用站点登录态且与日常主 Chrome 完全隔离，兼顾手机无值守检索成功率与安全边界。
 - **双渠道 + Hermes 一键迁移**：支持飞书扫码建应用/手动接入与微信 iLink 扫码登录，也提供 `agy-im import-hermes` 从 `~/.hermes` 只读导入已有飞书/微信机器人（含游标与 `context_token`），无需重新扫码。
 
 ## 仓库内容
@@ -60,7 +62,7 @@ git clone https://github.com/fendoukeji/agy-im-bridge ~/.gemini/antigravity/skil
 ## 实测范围
 
 - **2026 年 12 月**在 macOS arm64、Node `v24.20.0`、Antigravity 桌面应用本地 Language Server 实测通过。
-- **已真机实测**：Antigravity Sidecar 托管、`agentapi --as-user` 双模型（`gemini-4-hydrogen-high` / `gemini-4-neon-high`）、冷会话首条消息原子创建、飞书长连接文字收发、微信 iLink 长轮询文字收发、从 Hermes 无痛接管双机器人、三层按需抗压缩钩子与沙箱 `pending_ops` 跨项目/新建项目派活。
+- **已真机实测**：Antigravity Sidecar 托管、`agentapi --as-user` 双模型（`gemini-4-hydrogen-high` / `gemini-4-neon-high`）、冷会话首条消息原子创建、飞书长连接文字收发、微信 iLink 长轮询文字收发、从 Hermes 无痛接管双机器人、三层按需抗压缩钩子、沙箱 `pending_ops` 跨项目/新建项目派活、`agy-im send` 定时推送实时同步进入口会话、以及 `chrome-devtools-mcp` 独立真 Chrome Profile 无弹窗中文检索。
 - **仅通过离线单测与本机模拟验证**：飞书扫码自动建应用、飞书分段边写边更新、合并转发、微信 AES-128-ECB 附件解密、过期 `context_token` 降级重发、微信单轮 5 次进度提醒上限保护。
 - Antigravity 的 `ConversationService` 与 Sidecar / Hooks 接口可能随客户端升级演进，升级后如遇异常请对照 [references/antigravity.md](references/antigravity.md) 核查。
 

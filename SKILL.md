@@ -49,6 +49,8 @@ flowchart LR
 | 插话（steer）与 `/停止` | `.agents/hooks.json`（`PreInvocation` / `PreToolUse` / `Stop`） | `PreToolUse` 超快路径（不碰 SQLite）遇 `.stop` 立刻 `deny`；`PreInvocation` 注入追问或执行优雅/强制终止 |
 | 手机人设与开发会话隔离 | 三层按需抗压缩架构（`SessionStart` 1 行锚点 + `GEMINI.md` + `.agents/rules` + `.agents/skills`） | 绝不在 `SessionStart` 铺几千字静态快照；满 40 步或压缩后自动补 1 行重锚 |
 | 沙箱内跨项目 / 新建项目派活 | 工作区 `.runtime/bridge.sqlite` `pending_ops` 队列 + Sidecar 异步执行 | 沙箱内 CLI 写入任务请求，沙箱外 Sidecar 创建目录、写 `~/.gemini/config/projects/<uuid>.json` 并 `CreateConversation`，零弹窗且无需重启 Antigravity |
+| 定时推送同步进入口会话 | `agy-im send` + Sidecar `sync_push` + `agentapi send-message --title=...` | 外部定时任务发往飞书/微信后自动同步到入口会话时间线（非 `--as-user`、不入 `inbox`、绝不回发刷屏，对话进行中先暂缓） |
+| 无值守手机权限预设 | Antigravity 项目级/全局 `Permission Preset` 或 `Allow` 规则 | `Auto` 预设下 MCP 与网页默认 `Ask` 会在桌面卡审核；手机入口项目建议设 `Turbo`（或在 Allow 加 `mcp(chrome-devtools/*)`、`read_url(*)`、`execute_url(*)`） |
 
 ## 必须守住的规则
 
@@ -67,7 +69,8 @@ flowchart LR
 1. **轻量身份开关（钩子，~30 tokens）**：`SessionStart` 仅向桥接登记的手机入口会话注入 1 行 `[IM 入口会话] 渠道｜标题｜ID`；`PreInvocation(0)` 每满 40 步或检测到上下文压缩步骤后自动补 1 行重锚。普通桌面开发会话不注入，零干扰。
 2. **常驻精简基线（工作区 `GEMINI.md`）**：位于系统规则区，天然免疫上下文压缩。清晰划分「普通开发会话」与「仅含 `[IM 入口会话]` 标识时生效」的沟通铁律、3–5 条精炼画像锚点以及按需加载路由表。
 3. **按需专业规则、技能与磁盘记忆**：
-   - 专业领域口径与渠道细节 → `.agents/rules/butler-domain.md`（`trigger: model_decision`）
+   - 通用联网路由、语音纠错、本机只读诊断与飞书分段细则 → `.agents/rules/butler-domain.md`（`trigger: model_decision`）
+   - 多源深度检索与事实核查 → `.agents/skills/deep-web-research/SKILL.md`（结合 `search_web` + 真 Chrome `chrome-devtools` MCP）
    - 跨项目/新建项目派活与自然语言会话切换 → `.agents/skills/im-task-dispatch/SKILL.md`
    - 长期记忆与项目清单 → `.agents/butler/MEMORY.md`、`.agents/butler/PROJECTS.md`（模型通过 `read_file` / `edit_file` 按需读写磁盘最新内容）
 
@@ -104,7 +107,7 @@ flowchart LR
 完整参考实现在 [assets/antigravity-im-bridge](assets/antigravity-im-bridge)，部署命令见其 [README.md](assets/antigravity-im-bridge/README.md)。按以下顺序验收，前一项通过再做后一项：
 
 1. **离线单测全通过**：在 `bridge/` 下运行 `npm ci && npm test`。
-2. **安装钩子与 Sidecar**：运行 `agy-im hooks install` 与 `agy-im sidecar install`，并在 Antigravity Sidecars 面板启用；确认 `agy-im status` 显示守护进程运行中且 `hasConversationService: true`。
+2. **安装钩子、Sidecar 与无值守权限**：运行 `agy-im hooks install` 与 `agy-im sidecar install`，并在 Antigravity Sidecars 面板启用；确认 `agy-im status` 显示守护进程运行中且 `hasConversationService: true`；在 Antigravity 客户端的 **Settings → Projects（或 Global Permissions）** 为入口项目配置 `Turbo` 或放行 `mcp(chrome-devtools/*)` / `read_url(*)` / `execute_url(*)`，避免手机远程触发浏览器或工具时在桌面卡审核。
 3. **本机模拟全链路**：运行 `agy-im simulate "你好，测一下入口会话"`，验证新建会话、1 行 `[IM 入口会话]` 锚点注入与最终答复提取。
 4. **真实渠道收发**：手机分别在飞书/微信发纯文字、纯图片、先图后文字，确认答复原路返回；测试陌生人发消息无任何回应、重复消息只执行一次。
 5. **会话切换、插话与 `/停止`**：验证 `/新会话`、`/会话`、`/切换`、`/返回`、`/状态`；处理途中追发一条确认并入本轮；发 `/停止` 确认停止调工具并回报停在哪一步。

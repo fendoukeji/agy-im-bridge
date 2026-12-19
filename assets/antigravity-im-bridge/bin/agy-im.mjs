@@ -24,6 +24,7 @@ import {
   PROJECT_DIR,
   PROJECT_ID,
   PROJECTS_ROOT,
+  PUSHES_DIR,
   SIDECAR_DIR,
   SIDECAR_ID,
   STATE_DIR,
@@ -278,16 +279,70 @@ async function doImportHermes() {
   }
 }
 
-// ---- 独立主动发送（支持定时脚本或外部任务主动向手机发消息）----
+// ---- 独立主动发送（支持定时脚本或外部任务主动向手机发消息，默认实时同步到入口会话）----
+
+function savePushArchive(channelName, body) {
+  try {
+    fs.mkdirSync(PUSHES_DIR, { recursive: true, mode: 0o700 });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const filePath = path.join(PUSHES_DIR, `${stamp}-${channelName}-${randomUUID().slice(0, 6)}.md`);
+    fs.writeFileSync(filePath, `${body}\n`, { mode: 0o600 });
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
+async function enqueuePushSync({ channelName, targetId, title, sourceFile, body, conversationId }) {
+  const archiveFile = savePushArchive(channelName, body);
+  const store = new Store(DB_PATH);
+  try {
+    const payload = {
+      channel: channelName,
+      targetId,
+      title: title || null,
+      sourceFile: sourceFile || null,
+      archiveFile,
+      body,
+      conversationId: conversationId || null,
+      sentAt: Date.now(),
+    };
+    const opId = store.enqueueOp('sync_push', payload);
+    if (!daemonAlive(store)) {
+      return { synced: 'queued', opId, archiveFile };
+    }
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline) {
+      const op = store.getOp(opId);
+      if (op?.status === 'done') {
+        const res = JSON.parse(op.result || '{}');
+        return { synced: Boolean(res.synced), threadId: res.threadId || null, title: res.title || null, archiveFile };
+      }
+      if (op?.status === 'failed') {
+        return { synced: false, error: op.error || '同步失败', archiveFile };
+      }
+      await sleep(250);
+    }
+    return { synced: 'queued', opId, archiveFile };
+  } catch (error) {
+    return { synced: false, error: error.message, archiveFile };
+  } finally {
+    store.close();
+  }
+}
 
 async function doSend() {
   const to = option('to');
   const file = option('file');
   const textArg = option('text');
+  const titleArg = option('title');
+  const convArg = option('conversation');
+  const noSync = hasFlag('no-sync');
   const asJson = hasFlag('json');
-  if (!to) throw new Error('用法：agy-im send --to <feishu:chat_id|weixin:user_id> [--file <path> | --text <msg>] [--json]');
+  if (!to) throw new Error('用法：agy-im send --to <feishu:chat_id|weixin:user_id> [--file <path> | --text <msg>] [--title <标题>] [--no-sync] [--json]');
   let body = textArg ?? '';
-  if (file) body = fs.readFileSync(path.resolve(file), 'utf8');
+  const sourceFile = file ? path.resolve(file) : null;
+  if (sourceFile) body = fs.readFileSync(sourceFile, 'utf8');
   if (!body.trim()) body = (await readStdinText()).trim();
   if (!body.trim()) throw new Error('发送内容为空');
 
@@ -308,8 +363,11 @@ async function doSend() {
     if (!targetId) throw new Error('未指定飞书目标 chat_id/open_id');
     const ch = new FeishuChannel({ appId, appSecret: secret, domain: config.feishu.domain || 'feishu', log: silentLogger });
     const ids = await ch.sendTo(targetId, body, { uuid: `send-${randomUUID().slice(0, 24)}` });
-    const out = { success: true, platform: 'feishu', target: targetId, message_ids: ids };
-    console.log(asJson ? JSON.stringify(out) : `OK 已发送到飞书 ${targetId}（${ids.length} 段）`);
+    const syncInfo = noSync
+      ? { synced: false, skipped: true }
+      : await enqueuePushSync({ channelName, targetId, title: titleArg, sourceFile, body, conversationId: convArg });
+    const out = { success: true, platform: 'feishu', target: targetId, message_ids: ids, sync: syncInfo };
+    console.log(asJson ? JSON.stringify(out) : `OK 已发送到飞书 ${targetId}（${ids.length} 段）${syncInfo.synced === true ? `，已同步到会话 ${syncInfo.threadId}` : syncInfo.synced === 'queued' ? '，已入队待 Sidecar 同步' : ''}`);
     return;
   }
   if (channelName === 'weixin') {
@@ -330,11 +388,14 @@ async function doSend() {
         log: silentLogger,
       });
       await ch.reply(null, body, `send-${randomUUID().slice(0, 20)}`, { chatId: targetId });
-      const out = { success: true, platform: 'weixin', target: targetId };
-      console.log(asJson ? JSON.stringify(out) : `OK 已发送到微信 ${targetId}`);
     } finally {
       store.close();
     }
+    const syncInfo = noSync
+      ? { synced: false, skipped: true }
+      : await enqueuePushSync({ channelName, targetId, title: titleArg, sourceFile, body, conversationId: convArg });
+    const out = { success: true, platform: 'weixin', target: targetId, sync: syncInfo };
+    console.log(asJson ? JSON.stringify(out) : `OK 已发送到微信 ${targetId}${syncInfo.synced === true ? `，已同步到会话 ${syncInfo.threadId}` : syncInfo.synced === 'queued' ? '，已入队待 Sidecar 同步' : ''}`);
     return;
   }
   throw new Error(`不支持的平台：${channelName}`);
@@ -742,7 +803,7 @@ const usage = `用法：agy-im <命令>
   daemon                                      运行桥接守护服务（Antigravity Sidecar 调用）
   status                                      查看配置、连接、会话与钩子状态
   import-hermes [--skip-validate]             从 ~/.hermes 只读迁移飞书/微信凭据、主人名单与微信游标
-  send --to <feishu:id|weixin:id> [--file F | --text T] [--json]   独立主动发送消息
+  send --to <feishu:id|weixin:id> [--file F | --text T] [--title 标题] [--no-sync] [--json]   主动发送并同步到入口会话
   hooks install | status                      安装或查看 .agents/hooks.json
   sidecar install [--project-id ID] | status  生成或查看 ~/.gemini/config/sidecars/${SIDECAR_ID}/sidecar.json
   feishu login | setup --app-id ID            飞书扫码建机器人或手动配置

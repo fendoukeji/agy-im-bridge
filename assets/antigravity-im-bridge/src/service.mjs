@@ -16,6 +16,7 @@ import {
   MEDIA_DIR,
   PROJECT_DIR,
   PROJECT_ID,
+  PUSHES_DIR,
   STATE_DIR,
   STEER_DIR,
   WEIXIN_KEYCHAIN_SERVICE,
@@ -326,7 +327,7 @@ export async function runDaemon({ log = createLogger('daemon') } = {}) {
     if (now - lastHousekeep > HOUSEKEEP_EVERY) {
       lastHousekeep = now;
       try {
-        housekeep({ store, mediaDir: MEDIA_DIR, steerDir: STEER_DIR, logDir: LOG_DIR, log });
+        housekeep({ store, mediaDir: MEDIA_DIR, pushesDir: PUSHES_DIR, steerDir: STEER_DIR, logDir: LOG_DIR, log });
       } catch (error) {
         log.warn('整理本机数据出错', { error: error.message });
       }

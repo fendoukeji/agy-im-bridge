@@ -15,8 +15,10 @@ import {
   Bridge,
   combineParts,
   composeBody,
+  formatOutboundSyncMessage,
   parseCommand,
   pickAnswer,
+  PUSH_SYNC_MAX_CHARS,
   TASK_ANSWER_MAX,
   taskAnswer,
 } from '../src/bridge.mjs';
@@ -37,6 +39,7 @@ class FakeGateway {
   constructor() {
     this.threads = new Map();
     this.sent = [];
+    this.notices = [];
     this.turns = new Map();
     this.projects = [
       { id: 'proj-demo', name: '示例工具箱', folderPath: '/tmp/demo-tools' },
@@ -93,6 +96,11 @@ class FakeGateway {
       error: null,
     });
     return { baseStep, usedAsUser: true };
+  }
+
+  async sendSystemNotice({ threadId, title, text }) {
+    this.notices.push({ threadId, title, text });
+    return { delivered: true };
   }
 
   startTurn(threadId, idx = 0) {
@@ -399,6 +407,50 @@ test('后台大任务支持已有项目与新建项目（neon-high），结果�
   const taskReply = t.channel.replies.find((r) => r.text.includes('「数据脚本MVP」做完了'));
   assert.ok(taskReply);
   assert.equal(taskReply.messageId, origin.message_id);
+});
+
+test('自动推送 sync_push：按 chat_id 反查入口会话、对话进行中先暂缓、空闲后实时同步且不回发飞书', async () => {
+  const t = setup();
+  await t.send('先建入口会话');
+  const [entryThread] = t.gateway.threads.values();
+  const turnId = t.gateway.startTurn(entryThread.id, 0);
+  await t.bridge.tick();
+
+  // 会话正在跑用户轮次时，sync_push 先暂缓不干扰
+  const opId = t.store.enqueueOp('sync_push', {
+    channel: 'feishu',
+    targetId: 'oc_1',
+    title: '每日资讯简报',
+    body: '1）示例机构公布 2027 年度更新公告。',
+    archiveFile: '/tmp/push-1.md',
+  });
+  await t.bridge.processPendingOps();
+  assert.equal(t.gateway.notices.length, 0);
+  assert.equal(t.store.getOp(opId).status, 'pending');
+
+  // 用户轮次结束后，sync_push 自动同步到入口会话，且绝不触发回发飞书
+  t.gateway.completeTurn(entryThread.id, turnId, '已收到。');
+  await t.bridge.tick();
+  const repliesBefore = t.channel.replies.length;
+  await t.bridge.processPendingOps();
+
+  const op = t.store.getOp(opId);
+  assert.equal(op.status, 'done');
+  assert.equal(t.gateway.notices.length, 1);
+  assert.equal(t.gateway.notices[0].threadId, entryThread.id);
+  assert.match(t.gateway.notices[0].title, /每日资讯简报/);
+  assert.match(t.gateway.notices[0].text, /示例机构公布 2027/);
+  assert.equal(t.channel.replies.length, repliesBefore);
+
+  // 超长推送自动截断并保留原文留档路径
+  const clipped = formatOutboundSyncMessage({
+    channel: 'feishu',
+    title: '长简报',
+    body: '甲'.repeat(PUSH_SYNC_MAX_CHARS + 300),
+    archiveFile: '/tmp/full.md',
+  });
+  assert.match(clipped, /\/tmp\/full\.md/);
+  assert.ok(clipped.length < PUSH_SYNC_MAX_CHARS + 500);
 });
 
 test('Transcript 解析精确提取最终 PLANNER_RESPONSE，忽略 thinking 和中间 tool_calls', () => {

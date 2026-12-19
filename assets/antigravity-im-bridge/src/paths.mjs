@@ -49,6 +49,7 @@ export const CONFIG_PATH = path.join(STATE_DIR, 'config.json');
 export const DB_PATH = path.join(STATE_DIR, 'bridge.sqlite');
 export const PROJECTS_CACHE_PATH = path.join(STATE_DIR, 'projects-cache.json');
 export const MEDIA_DIR = path.join(STATE_DIR, 'media');
+export const PUSHES_DIR = path.join(STATE_DIR, 'pushes');
 export const LOCK_DIR = path.join(STATE_DIR, 'locks');
 export const STEER_DIR = path.join(STATE_DIR, 'steer');
 export const LOG_DIR = path.resolve(process.env.AGY_IM_LOG_DIR || path.join(STATE_DIR, 'logs'));

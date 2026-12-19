@@ -493,6 +493,16 @@ export class AntigravityGateway {
     return { baseStep, usedAsUser: false };
   }
 
+  // 以非 --as-user 系统消息形式将外部自动推送同步到入口会话时间线（不冒充用户提问、不入 inbox、不回发手机）。
+  async sendSystemNotice({ threadId, title = null, text } = {}) {
+    const args = ['send-message'];
+    if (title) args.push(`--title=${title}`);
+    args.push(threadId, text);
+    const res = await this.runAgentApi(args);
+    if (res.error) throw new Error(res.error);
+    return { delivered: true };
+  }
+
   // 检查一条已投递消息对应的轮次进度与最终答复。
   async inspectTurn({ threadId, baseStep = -1, turnId = null, body = '', stopInfo = null, allowSystemMessage = !this.asUserSupported } = {}) {
     const steps = readTranscript(threadId, this.appDataDir);

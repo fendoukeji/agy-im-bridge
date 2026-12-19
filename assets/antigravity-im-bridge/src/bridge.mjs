@@ -163,6 +163,24 @@ function answerFailed(outcome) {
   return outcome.status === 'failed' || outcome.status === 'interrupted';
 }
 
+export const PUSH_SYNC_MAX_CHARS = 6000;
+
+export function formatOutboundSyncMessage({ channel = 'feishu', title = null, body = '', sourceFile = null, archiveFile = null, sentAt = Date.now() }) {
+  const chLabel = CHANNEL_NAMES[channel] ?? channel;
+  const header = [
+    `[自动推送同步｜以下内容已由外部定时任务直发至${chLabel}，仅同步留档以便主人后续追问。请不要调用任何工具，也不要向${chLabel}重复发消息，仅简短回复「已记录」即可。]`,
+    `时间：${formatTime(sentAt)}`,
+  ];
+  if (title) header.push(`标题：${title}`);
+  if (sourceFile) header.push(`来源：${sourceFile}`);
+  if (archiveFile) header.push(`留档：${archiveFile}`);
+  const text = String(body || '').trim();
+  const clipped = text.length > PUSH_SYNC_MAX_CHARS
+    ? `${text.slice(0, PUSH_SYNC_MAX_CHARS)}\n\n（正文共 ${text.length} 字，以上为前 ${PUSH_SYNC_MAX_CHARS} 字；完整原文已保存在：${archiveFile || sourceFile || '源文件路径'}，追问细节时可用 read_file 查看）`
+    : text;
+  return `${header.join('\n')}\n\n---\n${clipped}`;
+}
+
 export class Bridge {
   constructor({
     store,
@@ -495,7 +513,44 @@ export class Bridge {
     return { threadId: target, title: name, row, meta: metaObj };
   }
 
-  // 执行来自沙箱内 CLI 的委托操作（新建项目注册 + 建任务、跨会话 --as-user 派活等）
+  resolveSyncThread({ channel = 'feishu', targetId = null, conversationId = null } = {}) {
+    if (conversationId && !conversationId.startsWith('pending:')) {
+      const s = this.store.sessionByThread(conversationId);
+      return { threadId: conversationId, title: s?.title || null };
+    }
+    const cfg = this.getConfig()?.[channel];
+    const appId = channel === 'feishu' ? cfg?.appId : cfg?.accountId;
+    if (appId && targetId) {
+      const exactKey = `${channel}:${appId}:${targetId}`;
+      const bound = this.store.binding(exactKey);
+      if (bound?.thread_id && !bound.thread_id.startsWith('pending:')) {
+        const s = this.store.sessionByThread(bound.thread_id);
+        return { threadId: bound.thread_id, title: s?.title || null };
+      }
+    }
+    if (targetId) {
+      const row = this.store.db.prepare(`SELECT chat_key FROM inbox WHERE channel = ? AND chat_id = ? ORDER BY id DESC LIMIT 1`).get(channel, targetId);
+      if (row?.chat_key) {
+        const bound = this.store.binding(row.chat_key);
+        if (bound?.thread_id && !bound.thread_id.startsWith('pending:')) {
+          const s = this.store.sessionByThread(bound.thread_id);
+          return { threadId: bound.thread_id, title: s?.title || null };
+        }
+      }
+    }
+    const fallback = this.store.db.prepare(`
+      SELECT b.thread_id, s.title
+      FROM bindings b
+      JOIN sessions s ON s.thread_id = b.thread_id
+      WHERE s.channel = ? AND b.thread_id NOT LIKE 'pending:%'
+      ORDER BY b.updated_at DESC
+      LIMIT 1
+    `).get(channel);
+    if (fallback?.thread_id) return { threadId: fallback.thread_id, title: fallback.title || null };
+    return null;
+  }
+
+  // 执行来自沙箱内 CLI 或外部脚本的委托操作（新建项目注册 + 建任务、跨会话 --as-user 派活、自动推送同步等）
   async processPendingOps() {
     const ops = this.store.pendingOps();
     for (const op of ops) {
@@ -526,6 +581,36 @@ export class Bridge {
         } else if (op.op_type === 'create_session') {
           const created = await this.createSession(payload.chatKey, payload.title || '新会话');
           this.store.completeOp(op.id, { status: 'done', result: created });
+        } else if (op.op_type === 'sync_push') {
+          const target = this.resolveSyncThread({
+            channel: payload.channel || 'feishu',
+            targetId: payload.targetId || null,
+            conversationId: payload.conversationId || null,
+          });
+          if (!target) {
+            this.store.completeOp(op.id, { status: 'done', result: { synced: false, reason: 'no_entrance_session' } });
+            continue;
+          }
+          // 若入口会话正在处理主人的实时手机提问，暂缓同步直到本轮空闲（最多等待 15 分钟），避免干扰当前对话。
+          if (this.store.runningInThread(target.threadId).length > 0 && this.now() - op.created_at < 15 * MINUTE) {
+            continue;
+          }
+          const chLabel = CHANNEL_NAMES[payload.channel] ?? payload.channel ?? 'IM';
+          const noticeTitle = payload.title ? `${chLabel}自动推送：${payload.title}` : `${chLabel}自动推送同步`;
+          const text = formatOutboundSyncMessage({
+            channel: payload.channel || 'feishu',
+            title: payload.title || null,
+            body: payload.body || '',
+            sourceFile: payload.sourceFile || null,
+            archiveFile: payload.archiveFile || null,
+            sentAt: payload.sentAt || op.created_at,
+          });
+          await this.gateway.sendSystemNotice({ threadId: target.threadId, title: noticeTitle, text });
+          this.log?.info('已将自动推送同步到入口会话', { channel: payload.channel, thread: target.threadId, title: noticeTitle });
+          this.store.completeOp(op.id, {
+            status: 'done',
+            result: { synced: true, threadId: target.threadId, title: target.title, archiveFile: payload.archiveFile || null },
+          });
         } else {
           throw new Error(`未知操作类型：${op.op_type}`);
         }

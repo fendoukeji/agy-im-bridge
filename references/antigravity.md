@@ -96,3 +96,63 @@ Antigravity 工作区项目元数据以 JSON 形式保存在 `~/.gemini/config/p
 - 路径：`~/.gemini/antigravity/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`（优先读未截断的 `transcript_full.jsonl`，不存在时回退 `transcript.jsonl`）。
 - 投递消息前记录当前 `baseStep`；投递后寻找 `step_index > baseStep` 且匹配用户正文的 `USER_INPUT`（提取 `<USER_REQUEST>...</USER_REQUEST>`）作为本轮起始步 `turnStartStep`。
 - 取 `turnStartStep` 与下一条 `USER_INPUT` 之间的步骤片段，筛选 `type === "PLANNER_RESPONSE"`、`status === "DONE"` 且无 `tool_calls` 的最后一条 `content` 作为最终答复，精确过滤 `thinking` 字段和 `GENERIC` 工具输出。
+
+## 9. 手机无值守权限设置（避免桌面卡审核弹窗）
+
+按 Antigravity 官方权限模型，在默认的 **`Auto`** 预设下，所有 **MCP 工具（如 `chrome-devtools`）与网页访问（`read_url` / `execute_url`）默认为 `Ask`**。当用户在外面通过飞书/微信触发浏览器检索时，会话会卡在桌面等待手动点击“允许”，手机端无从得知也无法点确认。
+
+另外注意：在会话输入框菜单里切 `Turbo` **仅对当前单条会话生效**，且 `CreateConversation` / `agentapi` 接口不允许桥接程序替用户提权，因此之后 `/新会话` 或跨项目新开的会话仍会继承项目/全局默认预设。
+
+推荐由用户在 Antigravity 客户端设置中二选一：
+- **省事方案（项目级或全局 Turbo）**：在 **Settings → Projects → 入口项目 → Permission Preset** 选 **Turbo**（只放开入口项目，其他开发项目保持 `Auto` 沙箱）；若跨项目/新建项目也希望全免审核，可在 **Settings → General → Global Permissions** 设为 **Turbo**，并保留 `GEMINI.md` 中的软安全约束。
+- **最小权限方案（保持 `Auto` 沙箱 + 放行检索）**：在 **Settings → General → Global Permissions → Allow** 添加 `mcp(chrome-devtools/*)`、`read_url(*)`、`execute_url(*)`，既不卡手机查资料，又继续保留终端沙箱与高危命令审核。
+
+## 10. 搭配真 Chrome 独立持久化 Profile 加强日常资料检索
+
+Antigravity 内置 `browser` 子代理与日常 Google Chrome 隔离。对于需要 JS 渲染、保留常用站点登录态或中文反爬较强的页面，推荐通过全局 `~/.gemini/config/mcp_config.json` 挂载 `chrome-devtools-mcp` 并使用**独立持久化 Profile**（**不要**用 `--autoConnect` 直连日常主 Chrome——`--autoConnect` 每次都会在桌面弹远程调试确认窗，且主 Chrome 含网银/邮箱等高敏登录态）：
+
+```sh
+npm install -g chrome-devtools-mcp
+```
+
+在 `~/.gemini/config/mcp_config.json` 中加入：
+
+```json
+{
+  "mcpServers": {
+    "chrome-devtools": {
+      "command": "/opt/homebrew/bin/chrome-devtools-mcp",
+      "args": [
+        "--channel=stable",
+        "--userDataDir=/Users/<你的用户名>/.gemini/chrome-agent-profile",
+        "--viewport=1280x800",
+        "--chromeArg=--disable-blink-features=AutomationControlled",
+        "--no-usage-statistics",
+        "--no-performance-crux"
+      ],
+      "env": {
+        "NODE_USE_ENV_PROXY": "0"
+      }
+    }
+  }
+}
+```
+
+实战要点：
+- **省焦与善后**：查页时用 `new_page(url, background: true)` 不抢桌面焦点；`chrome-devtools-mcp` 不会自动关闭最后一个空白页，建议在规则/技能里要求整轮浏览器查证完成后用 `pkill -TERM -f 'user-data-dir=.*chrome-agent-profile'` 优雅关闭专属 Chrome 窗口（绝不触碰日常主 Chrome），或直接加上 `--headless` 切无头模式；
+- 改动 `mcp_config.json` 后在 Antigravity 右上角 **`...` → `MCP Servers`** 点击刷新或重启客户端即生效。
+
+## 11. 外部定时推送实时同步进入口会话（`agy-im send`）
+
+外部 `launchd` / `cron` 定时任务调用 `agy-im send --to feishu:<id> --file report.md --title "简报标题" --json` 主动发消息到飞书或微信时，平台不会把“机器人自己发出的消息”再推回桥接。为让桌面端与手机入口会话都能直接看到并支持后续追问：
+- `agy-im send` 发完渠道后，默认把正文留档到 `.runtime/pushes/`（30 天自动清理），并写入 SQLite `pending_ops`（`sync_push`）；
+- Sidecar 消费 `sync_push`：按显式 `--conversation` → 精确 `chat_key` → `inbox.chat_id` 反查 → 通道最近绑定会话的顺序解析入口会话；若入口会话正在处理用户实时提问，自动暂缓直到本轮空闲；随后调用**非 `--as-user`** 的 `agentapi send-message --title=...` 同步进会话时间线（不入 `inbox`，绝不回发飞书/微信）；
+- 即使 Sidecar 当时正在重启，`agy-im send` 渠道发送照常返回 `{"success":true}`，同步记录留在 `pending_ops` 中，等 Sidecar 恢复后自动补同步；不需要同步的心跳告警可传 `--no-sync`。
+
+## 12. 宿主机或客户端重启/更新期间的行为
+
+- 桥接进程作为 Sidecar 随 Antigravity 一起停止与拉起（建议将 `Antigravity.app` 加入 macOS 登录项）。
+- **微信（iLink）**：靠本地 SQLite 游标拉取，停机 ≤ 30 分钟内发来的消息恢复后自动补处理；超过 30 分钟触发安全防线不自动执行并提示重发。
+- **飞书（WSClient）**：短暂断连在服务端重试窗口内会自动补推；若停机超出飞书重投窗口则不再补推（手机端直观现象是未出现 `Typing` 表情，待恢复后重发即可）。
+- **已落盘未完成消息**：Sidecar 启动时执行 `recover()`，先核对 `transcript_full.jsonl` 确认是否已入会话（绝不重复执行），未送达则重试 3 次，已生成待回信的 `replying` 记录自动从发件箱补发。
+

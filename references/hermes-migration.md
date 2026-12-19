@@ -67,13 +67,31 @@ node bridge/bin/agy-im.mjs import-hermes --skip-validate
 3. **详细的长期背景、过往偏好与常用项目表** → 分别放入 `.agents/butler/MEMORY.md` 与 `.agents/butler/PROJECTS.md`，由模型按需 `read_file` / `edit_file` 实时维护。
 4. **常用个人技能** → 迁移为 Antigravity 标准的 `.agents/skills/<skill-name>/SKILL.md`。
 
-## 4. 兼容主动推送命令（替代 `hermes send`）
+## 4. 复用 Hermes 专属 Chrome Profile（保留已登录站点状态）
+
+如果你之前在 Hermes 中使用过独立持久化 Chrome 目录 `~/.hermes/chrome-debug`，可以排除可重建缓存与锁文件后复制一份给 Antigravity 的 `chrome-devtools-mcp` 使用（不改动原 `~/.hermes` 备份，且继续与日常主 Chrome 隔离）：
+
+```sh
+mkdir -p ~/.gemini/chrome-agent-profile && chmod 700 ~/.gemini/chrome-agent-profile
+rsync -a \
+  --exclude='SingletonLock' --exclude='SingletonSocket' --exclude='SingletonCookie' \
+  --exclude='Default/Cache' --exclude='Default/Code Cache' --exclude='Default/GPUCache' \
+  --exclude='GrShaderCache' --exclude='ShaderCache' --exclude='Crashpad' \
+  ~/.hermes/chrome-debug/ ~/.gemini/chrome-agent-profile/
+```
+
+随后按 [references/antigravity.md](antigravity.md) 第 10 节在 `~/.gemini/config/mcp_config.json` 中指向 `~/.gemini/chrome-agent-profile` 即可。
+
+## 5. 兼容主动推送命令（替代 `hermes send`，且实时同步进入口会话）
 
 如果你的定时脚本曾使用 `hermes send --to feishu:<id> --file report.md --json` 主动向手机发通知，可直接替换为：
 
 ```sh
-node <入口项目>/bridge/bin/agy-im.mjs send --to feishu:<chat_id> --file report.md --json
+node <入口项目>/bridge/bin/agy-im.mjs send --to feishu:<chat_id> --file report.md --title "每日简报" --json
 # 或发往默认主通道：
 node <入口项目>/bridge/bin/agy-im.mjs send --to feishu:home --text "定时任务已完成"
 node <入口项目>/bridge/bin/agy-im.mjs send --to weixin:home --text "定时任务已完成"
 ```
+
+- 默认会自动同步到对应的 Antigravity 入口会话时间线（便于后续追问，且绝不回发飞书/微信）；纯心跳告警可加 `--no-sync` 跳过同步；
+- 注意 Python 等外部脚本校验返回 JSON 时请用 `json.loads(...)["success"] is True`，不要硬匹配带空格的字符串 `'"success": true'`（Node 的 `JSON.stringify` 输出紧凑 JSON `{"success":true,...}`）。

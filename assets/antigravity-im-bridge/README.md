@@ -16,6 +16,7 @@
 2. 按需复制 `templates/` 下的三层按需人设模板到入口项目：
    - `templates/GEMINI.template.md` → `<入口项目>/GEMINI.md`（填写自己的背景锚点）
    - `templates/butler-domain.template.md` → `<入口项目>/.agents/rules/butler-domain.md`
+   - `templates/deep-web-research.SKILL.md` → `<入口项目>/.agents/skills/deep-web-research/SKILL.md`
    - `templates/im-task-dispatch.SKILL.md` → `<入口项目>/.agents/skills/im-task-dispatch/SKILL.md`
    - `templates/MEMORY.template.md` → `<入口项目>/.agents/butler/MEMORY.md`
    - `templates/PROJECTS.template.md` → `<入口项目>/.agents/butler/PROJECTS.md`
@@ -70,7 +71,7 @@ node bin/agy-im.mjs simulate "你好，介绍一下你能做什么"
 | `feishu login \| setup --app-id ID` | 飞书扫码建机器人或手动填写凭据（密钥不入命令行参数） |
 | `weixin login` | 终端扫码绑定微信 iLink 机器人 |
 | `pair [--channel feishu\|weixin]` | 生成 30 分钟有效的一次性 6 位配对码 |
-| `send --to <feishu:id\|weixin:id> [--file F \| --text T] [--json]` | 独立主动向飞书或微信发送消息（可供定时任务或脚本调用） |
+| `send --to <feishu:id\|weixin:id> [--file F \| --text T] [--title 标题] [--no-sync] [--json]` | 独立主动发送消息，默认经 Sidecar 实时同步进对应入口会话时间线（不回发刷屏） |
 | `projects list \| new --slug S [--name N]` | 列出本地 Antigravity 项目或动态创建并注册新项目 |
 | `session list \| new <标题> \| use <序号>` | 在手机入口会话内由模型调用，按自然语言管理当前聊天的会话 |
 | `task new --title T [--project P \| --new-project S [--project-name N]]` | 派发跨项目或新建项目的后台大任务，完成后自动回传原手机消息 |
@@ -87,6 +88,7 @@ node bin/agy-im.mjs simulate "你好，介绍一下你能做什么"
 | 消息与状态库 | `<入口项目>/.runtime/bridge.sqlite` | SQLite（含 `inbox` / `outbox` / `sessions` / `pending_ops` / `kv`） |
 | 项目清单缓存 | `<入口项目>/.runtime/projects-cache.json` | 由 Sidecar 定时同步，供沙箱内 `projects list` 读取 |
 | 下载的附件 | `<入口项目>/.runtime/media/YYYY-MM-DD/` | 放工作区内，使 `read_file` 零审批弹窗直读 |
+| 主动推送留档 | `<入口项目>/.runtime/pushes/` | `agy-im send` 原文留档（30 天自动清理），超长推送供模型按需 `read_file` |
 | 插话/停止标记 | `<入口项目>/.runtime/steer/` | 钩子超快路径检查 |
 | 日志 | `<入口项目>/.runtime/logs/` | `daemon.log`、`hook.log`，超过 5 MB 自动轮转 |
 | 飞书 App Secret | macOS 钥匙串 | 服务名 `agy-im-bridge.feishu`，账户名为 App ID |
